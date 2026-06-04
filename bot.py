@@ -2,13 +2,14 @@ import asyncio
 import logging
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
+from aiogram.types import LabeledPrice, PreCheckoutQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.utils.keyboard import ReplyKeyboardBuilder
 from openai import AsyncOpenAI
 
-from config import BOT_TOKEN, OPENAI_API_KEY
+from config import BOT_TOKEN, OPENAI_API_KEY, PAYMENT_PROVIDER_TOKEN
 
 # Включаем логирование
 logging.basicConfig(level=logging.INFO)
@@ -27,8 +28,12 @@ class Briefing(StatesGroup):
     waiting_for_audience = State()
     waiting_for_budget = State()
 
+class ChatState(StatesGroup):
+    conversing = State()
+
 def main_menu_keyboard():
     builder = ReplyKeyboardBuilder()
+    builder.row(types.KeyboardButton(text="💬 Пообщаться с ИИ"))
     builder.row(types.KeyboardButton(text="🚀 Начать бриф"))
     builder.row(types.KeyboardButton(text="🚀 Запустить рекламу (Sim)"))
     builder.row(types.KeyboardButton(text="📋 Чек-лист запуска"))
@@ -46,12 +51,41 @@ async def cmd_start(message: types.Message):
 @dp.message(F.text == "ℹ️ О боте")
 async def about_bot(message: types.Message):
     await message.answer(
-        "Этот бот создан для автоматизации рутинных задач таргетолога.\n"
-        "Доступные функции:\n"
-        "- Сбор информации о проекте (Бриф)\n"
-        "- Рекомендации по ЦА\n"
-        "- Генерация идей для креативов\n"
-        "- Чек-лист перед запуском"
+        "Этот бот — твой ИИ-напарник в мире трафика! 🚀\n\n"
+        "🔥 **Что я умею:**\n"
+        "- Общаться как реальный таргетолог (кнопка 'Пообщаться с ИИ')\n"
+        "- Собирать брифы и анализировать ЦА через GPT-4\n"
+        "- Генерировать взрывные рекламные тексты\n"
+        "- Симулировать запуск рекламы для тестов\n\n"
+        "💳 Поддержите проект через команду /pay"
+    )
+
+@dp.message(Command("pay"))
+async def buy_premium(message: types.Message):
+    if not PAYMENT_PROVIDER_TOKEN:
+        await message.answer("💳 Оплата временно недоступна (не настроен токен провайдера).")
+        return
+
+    await bot.send_invoice(
+        chat_id=message.chat.id,
+        title="Премиум анализ проекта",
+        description="Глубокий аудит вашего проекта от ИИ-таргетолога с экспертными рекомендациями.",
+        payload="premium_analysis",
+        provider_token=PAYMENT_PROVIDER_TOKEN,
+        currency="RUB",
+        prices=[LabeledPrice(label="Премиум доступ", amount=49900)], # 499.00 RUB
+        start_parameter="premium-buy"
+    )
+
+@dp.pre_checkout_query()
+async def process_pre_checkout_query(pre_checkout_query: PreCheckoutQuery):
+    await bot.answer_pre_checkout_query(pre_checkout_query.id, ok=True)
+
+@dp.message(F.successful_payment)
+async def process_successful_payment(message: types.Message):
+    await message.answer(
+        "🎉 Спасибо за оплату! Вам открыт доступ к расширенному анализу проекта.\n"
+        "Теперь наш ИИ будет давать еще более детальные стратегии запуска."
     )
 
 @dp.message(F.text == "📋 Чек-лист запуска")
@@ -66,6 +100,46 @@ async def checklist(message: types.Message):
         "6. Настроена аналитика (UTM-метки)."
     )
     await message.answer(checklist_text, parse_mode="Markdown")
+
+@dp.message(F.text == "💬 Пообщаться с ИИ")
+async def start_chatting(message: types.Message, state: FSMContext):
+    if not client:
+        await message.answer("🤖 ИИ не настроен (нужен OPENAI_API_KEY). Попробуйте обычный бриф.")
+        return
+    await state.set_state(ChatState.conversing)
+    await state.update_data(messages=[
+        {"role": "system", "content": "Ты опытный таргетолог. Твоя задача — общаться с клиентом вежливо и профессионально. Выясни все детали его проекта (продукт, цели, аудитория, бюджет), давай советы по ходу дела. Когда соберешь всю информацию, предложи сделать глубокий анализ."}
+    ])
+    await message.answer("Привет! Я твой личный таргетолог. Расскажи, какой проект хочешь запустить? Я внимательно слушаю.", reply_markup=types.ReplyKeyboardRemove())
+
+@dp.message(ChatState.conversing)
+async def chat_with_ai(message: types.Message, state: FSMContext):
+    if message.text == "🏠 В главное меню":
+        await state.clear()
+        await message.answer("Возвращаемся в главное меню.", reply_markup=main_menu_keyboard())
+        return
+
+    data = await state.get_data()
+    messages = data.get("messages", [])
+    messages.append({"role": "user", "content": message.text})
+
+    await message.answer("🤖 ИИ думает...")
+
+    try:
+        response = await client.chat.completions.create(
+            model="gpt-3.5-turbo",
+            messages=messages
+        )
+        ai_message = response.choices[0].message.content
+        messages.append({"role": "assistant", "content": ai_message})
+        await state.update_data(messages=messages)
+
+        builder = ReplyKeyboardBuilder()
+        builder.row(types.KeyboardButton(text="🏠 В главное меню"))
+        await message.answer(ai_message, reply_markup=builder.as_markup(resize_keyboard=True))
+    except Exception as e:
+        logging.error(f"OpenAI chat error: {e}")
+        await message.answer("Упс, что-то пошло не так при общении с ИИ.")
 
 @dp.message(F.text == "🚀 Начать бриф")
 async def start_briefing(message: types.Message, state: FSMContext):
@@ -139,15 +213,35 @@ async def analyze_audience(message: types.Message, state: FSMContext):
     await message.answer(analysis_text)
 
 @dp.message(F.text == "🚀 Запустить рекламу (Sim)")
-async def simulate_launch(message: types.Message):
+async def simulate_launch(message: types.Message, state: FSMContext):
+    user_data = await state.get_data()
+
+    # Формируем структуру данных для API
+    api_payload = {
+        "campaign_name": f"Ad_{user_data.get('product', 'Project')}",
+        "objective": "OUTCOME_TRAFFIC",
+        "status": "PAUSED",
+        "adset": {
+            "name": "Main_Targeting",
+            "optimization_goal": "LINK_CLICKS",
+            "billing_event": "IMPRESSIONS",
+            "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
+            "targeting": {
+                "geo_locations": {"countries": ["RU"]},
+                "description": user_data.get('audience', 'Broad')
+            },
+            "daily_budget": user_data.get('budget', '1000')
+        }
+    }
+
+    import json
+    json_payload = json.dumps(api_payload, indent=2, ensure_ascii=False)
+
     sim_text = (
         "🚀 **Симуляция запуска рекламной кампании**\n\n"
-        "Для реального запуска требуется подключение к Facebook Business API и подтвержденный рекламный кабинет.\n\n"
-        "**Параметры, которые будут отправлены:**\n"
-        "🔹 **Цель:** Трафик / Конверсии\n"
-        "🔹 **Плейсменты:** Instagram Feed, Stories\n"
-        "🔹 **Стратегия ставок:** Минимальная цена\n\n"
-        "⚠️ *Внимание: Это демонстрационный режим. Реклама не будет запущена в реальности.*"
+        "Сформирован запрос к Facebook Marketing API:\n"
+        f"```json\n{json_payload}\n```\n"
+        "⚠️ *Внимание: Это демонстрационный режим. Для реального запуска требуется привязка бизнес-менеджера.*"
     )
     await message.answer(sim_text, parse_mode="Markdown")
 
