@@ -6,8 +6,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.utils.keyboard import ReplyKeyboardBuilder
+from openai import AsyncOpenAI
 
-from config import BOT_TOKEN
+from config import BOT_TOKEN, OPENAI_API_KEY
 
 # Включаем логирование
 logging.basicConfig(level=logging.INFO)
@@ -15,6 +16,11 @@ logging.basicConfig(level=logging.INFO)
 # Инициализируем бота и диспетчер
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
+
+# Инициализируем OpenAI (если есть ключ)
+client = None
+if OPENAI_API_KEY:
+    client = AsyncOpenAI(api_key=OPENAI_API_KEY)
 
 class Briefing(StatesGroup):
     waiting_for_product = State()
@@ -24,6 +30,7 @@ class Briefing(StatesGroup):
 def main_menu_keyboard():
     builder = ReplyKeyboardBuilder()
     builder.row(types.KeyboardButton(text="🚀 Начать бриф"))
+    builder.row(types.KeyboardButton(text="🚀 Запустить рекламу (Sim)"))
     builder.row(types.KeyboardButton(text="📋 Чек-лист запуска"))
     builder.row(types.KeyboardButton(text="ℹ️ О боте"))
     return builder.as_markup(resize_keyboard=True)
@@ -96,36 +103,84 @@ async def process_budget(message: types.Message, state: FSMContext):
     builder.row(types.KeyboardButton(text="🏠 В главное меню"))
 
     await message.answer(summary, parse_mode="Markdown", reply_markup=builder.as_markup(resize_keyboard=True))
-    await state.clear()
 
 @dp.message(F.text == "🏠 В главное меню")
-async def back_to_main(message: types.Message):
+async def back_to_main(message: types.Message, state: FSMContext):
+    await state.clear()
     await message.answer("Возвращаемся в главное меню.", reply_markup=main_menu_keyboard())
 
 @dp.message(F.text == "🎯 Анализ ЦА")
-async def analyze_audience(message: types.Message):
-    # В реальном приложении здесь могла бы быть логика анализа данных
-    analysis_text = (
-        "🎯 **Рекомендации по настройке аудитории:**\n\n"
-        "1. **Интересы:** Используйте 'Узкие интересы' (например, конкретные бренды конкурентов).\n"
-        "2. **Гео:** Начните с крупных городов, если бюджет ограничен.\n"
-        "3. **Look-a-like:** Если есть база клиентов от 1000 чел., создайте похожую аудиторию (1%).\n"
-        "4. **Ретаргетинг:** Обязательно настройте показ рекламы тем, кто посещал сайт, но не купил."
+async def analyze_audience(message: types.Message, state: FSMContext):
+    user_data = await state.get_data()
+    project_desc = f"Продукт: {user_data.get('product')}, ЦА: {user_data.get('audience')}, Бюджет: {user_data.get('budget')}"
+
+    if client:
+        await message.answer("🤖 ИИ анализирует вашу аудиторию, подождите немного...")
+        try:
+            response = await client.chat.completions.create(
+                model="gpt-3.5-turbo",
+                messages=[
+                    {"role": "system", "content": "Ты эксперт-таргетолог. Проанализируй ЦА и дай конкретные советы по настройке рекламы в Facebook/Instagram."},
+                    {"role": "user", "content": f"Дай рекомендации по настройке аудитории для следующего проекта. {project_desc}"}
+                ]
+            )
+            analysis_text = response.choices[0].message.content
+        except Exception as e:
+            logging.error(f"OpenAI error: {e}")
+            analysis_text = "Ошибка при обращении к ИИ. Используйте шаблоны."
+    else:
+        analysis_text = (
+            "🎯 **Рекомендации по настройке аудитории (Шаблон):**\n\n"
+            "1. **Интересы:** Используйте 'Узкие интересы' (например, конкретные бренды конкурентов).\n"
+            "2. **Гео:** Начните с крупных городов, если бюджет ограничен.\n"
+            "3. **Look-a-like:** Если есть база клиентов от 1000 чел., создайте похожую аудиторию (1%).\n"
+            "4. **Ретаргетинг:** Обязательно настройте показ рекламы тем, кто посещал сайт, но не купил."
+        )
+    await message.answer(analysis_text)
+
+@dp.message(F.text == "🚀 Запустить рекламу (Sim)")
+async def simulate_launch(message: types.Message):
+    sim_text = (
+        "🚀 **Симуляция запуска рекламной кампании**\n\n"
+        "Для реального запуска требуется подключение к Facebook Business API и подтвержденный рекламный кабинет.\n\n"
+        "**Параметры, которые будут отправлены:**\n"
+        "🔹 **Цель:** Трафик / Конверсии\n"
+        "🔹 **Плейсменты:** Instagram Feed, Stories\n"
+        "🔹 **Стратегия ставок:** Минимальная цена\n\n"
+        "⚠️ *Внимание: Это демонстрационный режим. Реклама не будет запущена в реальности.*"
     )
-    await message.answer(analysis_text, parse_mode="Markdown")
+    await message.answer(sim_text, parse_mode="Markdown")
 
 @dp.message(F.text == "📝 Сгенерировать тексты")
-async def generate_ads(message: types.Message):
-    ads_text = (
-        "📝 **Варианты рекламных текстов:**\n\n"
-        "**Вариант 1 (Проблема-Решение):**\n"
-        "Устали от [Проблема]? Наше решение поможет вам [Результат] уже через неделю! Жмите 'Подробнее'.\n\n"
-        "**Вариант 2 (Эмоциональный):**\n"
-        "Мечтаете о [Результат]? Сделайте первый шаг к своей мечте с [Продукт]. Ограниченное предложение только до конца недели!\n\n"
-        "**Вариант 3 (Короткий/Стильный):**\n"
-        "[Продукт] — твой идеальный выбор для [Цель]. Премиальное качество. Заказывай сейчас."
-    )
-    await message.answer(ads_text, parse_mode="Markdown")
+async def generate_ads(message: types.Message, state: FSMContext):
+    user_data = await state.get_data()
+    project_desc = f"Продукт: {user_data.get('product')}, ЦА: {user_data.get('audience')}, Бюджет: {user_data.get('budget')}"
+
+    if client:
+        await message.answer("🤖 ИИ генерирует рекламные тексты...")
+        try:
+            response = await client.chat.completions.create(
+                model="gpt-3.5-turbo",
+                messages=[
+                    {"role": "system", "content": "Ты креативный копирайтер-таргетолог. Напиши 3 варианта рекламных объявлений: 1. Проблема-решение, 2. Эмоциональный, 3. Короткий и дерзкий."},
+                    {"role": "user", "content": f"Напиши тексты для проекта: {project_desc}"}
+                ]
+            )
+            ads_text = response.choices[0].message.content
+        except Exception as e:
+            logging.error(f"OpenAI error: {e}")
+            ads_text = "Ошибка при обращении к ИИ. Используйте шаблоны."
+    else:
+        ads_text = (
+            "📝 **Варианты рекламных текстов (Шаблон):**\n\n"
+            "**Вариант 1 (Проблема-Решение):**\n"
+            "Устали от [Проблема]? Наше решение поможет вам [Результат] уже через неделю! Жмите 'Подробнее'.\n\n"
+            "**Вариант 2 (Эмоциональный):**\n"
+            "Мечтаете о [Результат]? Сделайте первый шаг к своей мечте с [Продукт]. Ограниченное предложение только до конца недели!\n\n"
+            "**Вариант 3 (Короткий/Стильный):**\n"
+            "[Продукт] — твой идеальный выбор для [Цель]. Премиальное качество. Заказывай сейчас."
+        )
+    await message.answer(ads_text)
 
 async def main():
     await dp.start_polling(bot)
